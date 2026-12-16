@@ -1,0 +1,709 @@
+-- Scarlet Silent Aim | Rayfield (Ejecutable)
+repeat task.wait() until game:IsLoaded()
+
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local CoreGui = game:GetService("CoreGui")
+
+local lp = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+local mouse = lp:GetMouse()
+
+local Config = {
+    SilentPlayer = false,
+    SilentNPC = false,
+    OnlyPVP = true,
+    AimMode = "360",
+    AimPriority = "Nearest",
+    ShowFOV = false,
+    FOVMode = "V1",
+    FOVRadius = 150,
+    AimMaxRange = 2000,
+    SoruAutoAim = false,
+    SoruAimMode = "360",
+    SoruFOVType = "V1",
+    SoruFOVRadius = 150,
+    SoruRange = 300,
+    SoruShowFOV = false,
+    InfSoru = false,
+}
+
+for _, cat in ipairs({"Melee","Sword","Fruit","Gun"}) do
+    for _, key in ipairs({"Z","X","C","V","F","TAP"}) do
+        Config["BL_"..cat.."_"..key] = false
+    end
+end
+
+local isV4Active = false
+
+local function hasPVP(p)
+    if not p then return false end
+    if p:GetAttribute("PvpDisabled") == true then return false end
+    if p:GetAttribute("Pvp") == false or p:GetAttribute("PVP") == false then return false end
+    local ls = p:FindFirstChild("leaderstats")
+    if ls and ls:FindFirstChild("PVP") then
+        local v = ls.PVP.Value
+        if v == "Disabled" or v == false or v == 0 or v == "Off" then return false end
+    end
+    if p:GetAttribute("PvpDisabled") == false then return true end
+    if p:GetAttribute("InCombat") == true or p:GetAttribute("CombatPd") == true then return true end
+    if p:GetAttribute("Pvp") == true or p:GetAttribute("PVP") == true then return true end
+    for name, value in pairs(p:GetAttributes()) do
+        local n = string.lower(tostring(name))
+        if n:find("pvp",1,true) then
+            if value == true or value == "Enabled" or value == 1 then return true end
+            if value == false or value == "Disabled" or value == 0 then return false end
+        end
+    end
+    if ls and ls:FindFirstChild("PVP") then
+        local v = ls.PVP.Value
+        if v == "Enabled" or v == true or v == 1 then return true end
+    end
+    return true
+end
+
+local function isAllyPlayer(p)
+    if not p or p == lp then return true end
+    local mt, tt = lp.Team, p.Team
+    if mt and tt and mt.Name == "Marines" and tt.Name == "Marines" then return true end
+    if p:GetAttribute("Ally") == true then return true end
+    local myCrew = lp:GetAttribute("Crew")
+    local theirCrew = p:GetAttribute("Crew")
+    if myCrew and theirCrew and myCrew == theirCrew then return true end
+    if p:GetAttribute("Ally") == lp.UserId then return true end
+    return false
+end
+
+local function isValidTarget(p)
+    if not p or p == lp then return false end
+    if isAllyPlayer(p) then return false end
+    if Config.OnlyPVP and not hasPVP(p) then return false end
+    return true
+end
+
+local SilentAimModule = (function()
+    local module = {}
+    local SA_Players, SA_NPCs = false, false
+    local AimMode, Priority, FOVRadius, FOVMode = "360", "Nearest", 150, "V1"
+    local ShowFOV, MaxRange = false, 2000
+    local SoruOn, SoruRange, SoruAimMode, SoruFOVType = false, 300, "360", "V1"
+    local SoruFOVRadius, SoruShowFOV = 150, false
+    local SoruPred, SoruTarget = nil, nil
+    local PlayersPos, NPCPos = nil, nil
+    local currentTool, currentCat = nil, "Melee"
+    local lastKnownCat = "Melee"
+    local currentSkill, lastSkillTime = nil, 0
+    local SKILL_KEYS = {"Z","X","C","V","F","TAP"}
+    local BL = {
+        Melee={Z=false,X=false,C=false,V=false,F=false},
+        Sword={Z=false,X=false,C=false,V=false,F=false},
+        Fruit={Z=false,X=false,C=false,V=false,F=false,TAP=false},
+        Gun={Z=false,X=false,C=false,V=false,F=false},
+    }
+    local SelectedPlayer = nil
+    local renderConn
+
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "Scarlet_FOV"
+    sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
+    sg.DisplayOrder = 999
+    pcall(function()
+        if typeof(gethui) == "function" then sg.Parent = gethui() else sg.Parent = CoreGui end
+    end)
+    if not sg.Parent then sg.Parent = lp:WaitForChild("PlayerGui") end
+
+    local FOVFrame = Instance.new("Frame", sg)
+    FOVFrame.AnchorPoint = Vector2.new(0.5,0.5)
+    FOVFrame.BackgroundTransparency = 1
+    FOVFrame.Visible = false
+    local st = Instance.new("UIStroke", FOVFrame)
+    st.Color = Color3.fromRGB(160,70,255)
+    st.Thickness = 2
+    Instance.new("UICorner", FOVFrame).CornerRadius = UDim.new(1,0)
+
+    local SoruFOV = Instance.new("Frame", sg)
+    SoruFOV.AnchorPoint = Vector2.new(0.5,0.5)
+    SoruFOV.BackgroundTransparency = 1
+    SoruFOV.Visible = false
+    local st2 = Instance.new("UIStroke", SoruFOV)
+    st2.Color = Color3.fromRGB(0,255,100)
+    st2.Thickness = 2
+    Instance.new("UICorner", SoruFOV).CornerRadius = UDim.new(1,0)
+
+    local function getCat(tool)
+        if not tool then return "Melee" end
+        local ok, cat = pcall(function()
+            local n = string.lower(tostring(tool.Name or ""))
+            local tip = tostring(tool.ToolTip or "")
+            local tipL = string.lower(tip)
+            if tip == "Gun" or tipL == "gun" or n:find("gun",1,true) or n:find("rifle",1,true) or n:find("bow",1,true) or n:find("kabucha",1,true) or n:find("acidum",1,true) or n:find("slingshot",1,true) then return "Gun" end
+            if tip == "Melee" or tipL == "melee" then return "Melee" end
+            for _,m in ipairs({"godhuman","superhuman","combat","dragon claw","dragon talon","sharkman","death step","electric claw","sanguine art","dark step","water kung","electro"}) do
+                if n:find(m,1,true) then return "Melee" end
+            end
+            if tip == "Blox Fruit" or tipL:find("fruit",1,true) or n:find("fruit",1,true) then return "Fruit" end
+            if n:find("-",1,true) and tip \~= "Sword" and tipL \~= "sword" then return "Fruit" end
+            if tip == "Sword" or tipL == "sword" then return "Sword" end
+            return "Sword"
+        end)
+        return (ok and cat) or "Melee"
+    end
+
+    local function isBL(key)
+        if not key then return false end
+        local cat = currentCat or "Melee"
+        if isV4Active then
+            cat = lastKnownCat or currentCat or "Melee"
+        elseif currentTool then
+            local n = string.lower(tostring(currentTool.Name or ""))
+            if n:find("awaken",1,true) or n:find("race",1,true) or n:find("transform",1,true) then
+                cat = lastKnownCat or currentCat or "Melee"
+            end
+        end
+        local t = BL[cat]
+        return t and t[key] == true
+    end
+
+    local function shouldSkipAim(skillKey)
+        local key = skillKey or currentSkill
+        if not key or not isBL(key) then return false end
+        local window = isV4Active and 2.0 or 1.3
+        return (os.clock() - lastSkillTime) <= window
+    end
+
+    local function predicted(hrp)
+        if not hrp then return nil end
+        local vel = hrp.AssemblyLinearVelocity or Vector3.zero
+        if vel.Magnitude < 5 then return hrp.Position end
+        local ping = math.clamp(lp:GetNetworkPing(),0,0.35)
+        return hrp.Position + vel * (0.12 + ping)
+    end
+
+    local function isEnemy(p) return isValidTarget(p) end
+
+    local function fovCenter(mode)
+        if mode == "V2" then return UIS:GetMouseLocation() end
+        return Camera.ViewportSize/2
+    end
+
+    local function validFOV(hrp, my, mode, rad, ftype)
+        if not hrp or not my then return false end
+        if mode == "180" then
+            local d = hrp.Position - my.Position
+            if d.Magnitude < 0.01 then return false end
+            return my.CFrame.LookVector:Dot(d.Unit) >= 0
+        elseif mode == "FOV" then
+            local sp, on = Camera:WorldToViewportPoint(hrp.Position)
+            if not on then return false end
+            return (Vector2.new(sp.X,sp.Y) - fovCenter(ftype)).Magnitude <= rad
+        end
+        return true
+    end
+
+    local function closestPlayer(my)
+        if Priority == "Lock Player" and SelectedPlayer and SelectedPlayer.Character then
+            local h = SelectedPlayer.Character:FindFirstChildOfClass("Humanoid")
+            local r = SelectedPlayer.Character:FindFirstChild("HumanoidRootPart")
+            if h and r and h.Health > 0 and isEnemy(SelectedPlayer) and validFOV(r,my,AimMode,FOVRadius,FOVMode) then
+                if (r.Position - my.Position).Magnitude <= MaxRange then return SelectedPlayer end
+            end
+            return nil
+        end
+        local best, bd = nil, math.huge
+        for _,p in ipairs(Players:GetPlayers()) do
+            if isEnemy(p) and p.Character then
+                local h = p.Character:FindFirstChildOfClass("Humanoid")
+                local r = p.Character:FindFirstChild("HumanoidRootPart")
+                if h and r and h.Health > 0 and validFOV(r,my,AimMode,FOVRadius,FOVMode) then
+                    local d = (r.Position - my.Position).Magnitude
+                    if d <= MaxRange and d < bd then bd = d; best = p end
+                end
+            end
+        end
+        return best
+    end
+
+    local function closestNPC(my)
+        local en = Workspace:FindFirstChild("Enemies")
+        if not en then return nil end
+        local best, bd = nil, math.huge
+        for _,n in ipairs(en:GetChildren()) do
+            if n:IsA("Model") then
+                local h = n:FindFirstChildOfClass("Humanoid")
+                local r = n:FindFirstChild("HumanoidRootPart")
+                if h and r and h.Health > 0 and validFOV(r,my,AimMode,FOVRadius,FOVMode) then
+                    local d = (r.Position - my.Position).Magnitude
+                    if d <= MaxRange and d < bd then bd = d; best = n end
+                end
+            end
+        end
+        return best
+    end
+
+    local function closestSoru(my)
+        local best, bd = nil, math.huge
+        for _,p in ipairs(Players:GetPlayers()) do
+            if isEnemy(p) and p.Character then
+                local h = p.Character:FindFirstChildOfClass("Humanoid")
+                local r = p.Character:FindFirstChild("HumanoidRootPart")
+                if h and r and h.Health > 0 and validFOV(r,my,SoruAimMode,SoruFOVRadius,SoruFOVType) then
+                    local d = (r.Position - my.Position).Magnitude
+                    if d <= SoruRange and d < bd then bd = d; best = r end
+                end
+            end
+        end
+        return best
+    end
+
+    task.spawn(function()
+        while true do
+            task.wait(0.12)
+            if SoruOn then
+                local my = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+                local t = my and closestSoru(my)
+                if t then SoruPred = predicted(t) or t.Position; SoruTarget = t
+                else SoruPred = nil; SoruTarget = nil end
+            else SoruPred = nil; SoruTarget = nil end
+        end
+    end)
+
+    local function startRender()
+        if renderConn then return end
+        renderConn = RunService.RenderStepped:Connect(function()
+            if ShowFOV then
+                local c = fovCenter(FOVMode)
+                FOVFrame.Position = UDim2.new(0,c.X,0,c.Y)
+                FOVFrame.Size = UDim2.new(0,FOVRadius*2,0,FOVRadius*2)
+                FOVFrame.Visible = true
+            else FOVFrame.Visible = false end
+            if SoruShowFOV then
+                local c = fovCenter(SoruFOVType)
+                SoruFOV.Position = UDim2.new(0,c.X,0,c.Y)
+                SoruFOV.Size = UDim2.new(0,SoruFOVRadius*2,0,SoruFOVRadius*2)
+                SoruFOV.Visible = true
+            else SoruFOV.Visible = false end
+            pcall(function()
+                local my = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+                if not my then return end
+                if SA_Players then
+                    local p = closestPlayer(my)
+                    PlayersPos = p and predicted(p.Character:FindFirstChild("HumanoidRootPart")) or nil
+                else PlayersPos = nil end
+                if SA_NPCs then
+                    local n = closestNPC(my)
+                    NPCPos = n and predicted(n:FindFirstChild("HumanoidRootPart")) or nil
+                else NPCPos = nil end
+            end)
+        end)
+    end
+
+    local function stopRender()
+        if renderConn then renderConn:Disconnect(); renderConn = nil end
+        FOVFrame.Visible = false
+        SoruFOV.Visible = false
+        PlayersPos = nil
+        NPCPos = nil
+    end
+
+    UIS.InputBegan:Connect(function(input)
+        local map = {[Enum.KeyCode.Z]="Z",[Enum.KeyCode.X]="X",[Enum.KeyCode.C]="C",[Enum.KeyCode.V]="V",[Enum.KeyCode.F]="F"}
+        if map[input.KeyCode] then
+            currentSkill = map[input.KeyCode]
+            lastSkillTime = os.clock()
+            task.delay(1.5, function()
+                if os.clock() - lastSkillTime >= 1.4 then currentSkill = nil end
+            end)
+        end
+    end)
+
+    pcall(function()
+        local mt = getrawmetatable(game)
+        if not mt then return end
+        local old = mt.__namecall
+        local oldIdx = mt.__index
+        pcall(function() if setreadonly then setreadonly(mt,false) end end)
+
+        mt.__namecall = (newcclosure or function(f) return f end)(function(self, ...)
+            local method = getnamecallmethod()
+            local args = {...}
+            local skillKey = nil
+            for _,a in ipairs(args) do
+                if type(a) == "string" and table.find(SKILL_KEYS,a) then skillKey = a break end
+            end
+            if skillKey then currentSkill = skillKey; lastSkillTime = os.clock() end
+
+            local skip = shouldSkipAim(skillKey)
+
+            if SoruOn and SoruPred and skillKey == "C" and not skip then
+                for i,a in ipairs(args) do
+                    if typeof(a) == "Vector3" then args[i] = SoruPred end
+                end
+            end
+
+            local aimPos = (SA_Players and PlayersPos) or (SA_NPCs and NPCPos)
+            if not skip and aimPos and method == "FireServer" then
+                if typeof(args[1]) == "Vector3" then
+                    args[1] = aimPos
+                elseif skillKey then
+                    for i,a in ipairs(args) do
+                        if typeof(a) == "Vector3" then args[i] = aimPos end
+                    end
+                end
+            end
+            return old(self, unpack(args))
+        end)
+
+        mt.__index = (newcclosure or function(f) return f end)(function(t,k)
+            if SoruOn and t == mouse and SoruPred and not shouldSkipAim("C") then
+                if k == "Hit" then return CFrame.new(SoruPred) end
+                if k == "Target" then return SoruTarget end
+            end
+            local aimPos = (SA_Players and PlayersPos) or (SA_NPCs and NPCPos)
+            if t == mouse and aimPos and k == "Hit" and not shouldSkipAim(currentSkill) then
+                return CFrame.new(aimPos)
+            end
+            return oldIdx(t,k)
+        end)
+
+        pcall(function() if setreadonly then setreadonly(mt,true) end end)
+    end)
+
+    local function applyTool(tool)
+        if not tool then
+            currentTool = nil
+            if not isV4Active then currentCat = lastKnownCat or "Melee" end
+            return
+        end
+        currentTool = tool
+        local n = string.lower(tostring(tool.Name or ""))
+        if n:find("awakening",1,true) or n:find("awaken",1,true) or n:find("race",1,true) or n:find("transform",1,true) or n:find("v4",1,true) then return end
+        currentCat = getCat(tool) or "Melee"
+        lastKnownCat = currentCat
+    end
+
+    local function hookChar(char)
+        if not char then return end
+        pcall(function()
+            currentTool = nil
+            if not isV4Active then currentCat = lastKnownCat or "Melee" end
+            for _,c in ipairs(char:GetChildren()) do
+                if c:IsA("Tool") then applyTool(c) end
+            end
+            char.ChildAdded:Connect(function(c)
+                if c:IsA("Tool") then pcall(applyTool,c) end
+            end)
+            char.ChildRemoved:Connect(function(c)
+                if c == currentTool then
+                    currentTool = nil
+                    if not isV4Active then currentCat = lastKnownCat or "Melee" end
+                    local t = char:FindFirstChildOfClass("Tool")
+                    if t then pcall(applyTool,t) end
+                end
+            end)
+        end)
+    end
+
+    lp.CharacterAdded:Connect(hookChar)
+    if lp.Character then hookChar(lp.Character) end
+
+    function module:SetPlayerSilentAim(s) SA_Players = s; if s then startRender() elseif not SA_NPCs then stopRender() end end
+    function module:SetNPCSilentAim(s) SA_NPCs = s; if s then startRender() elseif not SA_Players then stopRender() end end
+    function module:SetBlacklistKey(cat,key,state) if BL[cat] then BL[cat][key] = state and true or false end end
+    function module:SetAimMode(m) AimMode = m end
+    function module:SetTargetPriority(p) Priority = p end
+    function module:SetShowFOVCircle(s) ShowFOV = s; if s then startRender() else FOVFrame.Visible = false end end
+    function module:SetFOVRadius(n) FOVRadius = n end
+    function module:SetFOVMode(m) FOVMode = m end
+    function module:SetDistanceLimit(n) if type(n) == "number" then MaxRange = n end end
+    function module:SetSelectedPlayer(name) SelectedPlayer = (name and name \~= "" and name \~= "Nearest") and Players:FindFirstChild(name) or nil end
+    function module:SetSoruAutoAim(s) SoruOn = s; if not s then SoruPred = nil end end
+    function module:SetSoruRange(r) SoruRange = r end
+    function module:SetSoruAimMode(m) SoruAimMode = m end
+    function module:SetSoruFOVType(m) SoruFOVType = m end
+    function module:SetSoruFOVRadius(r) SoruFOVRadius = r end
+    function module:SetSoruShowFOVCircle(s) SoruShowFOV = s; if s then startRender() else SoruFOV.Visible = false end end
+
+    return module
+end)()
+
+-- V4 Updater
+task.spawn(function()
+    while true do
+        task.wait(0.1)
+        pcall(function()
+            local char = lp.Character
+            if not char then isV4Active = false return end
+            local tr = char:FindFirstChild("RaceTransformed")
+            local transformed = tr and tr.Value == true
+            local hasAwakenTool = false
+            local tool = char:FindFirstChildOfClass("Tool")
+            if tool then
+                local n = string.lower(tool.Name or "")
+                if n:find("awakening",1,true) or n:find("awaken",1,true) or n:find("race",1,true) then
+                    hasAwakenTool = true
+                end
+            end
+            isV4Active = transformed or hasAwakenTool
+        end)
+    end
+end)
+
+-- Inf Soru
+local function EnforceInfSoru(char)
+    if not char then return end
+    if Config.InfSoru then pcall(function() char:SetAttribute("FlashstepCooldown",1) end) end
+    char.AttributeChanged:Connect(function(attr)
+        if attr == "FlashstepCooldown" and Config.InfSoru then
+            if char:GetAttribute("FlashstepCooldown") \~= 1 then
+                pcall(function() char:SetAttribute("FlashstepCooldown",1) end)
+            end
+        end
+    end)
+end
+lp.CharacterAdded:Connect(function(c) task.wait(0.3) EnforceInfSoru(c) end)
+if lp.Character then EnforceInfSoru(lp.Character) end
+task.spawn(function()
+    while true do
+        task.wait(0.4)
+        if Config.InfSoru and lp.Character then
+            pcall(function() lp.Character:SetAttribute("FlashstepCooldown",1) end)
+        end
+    end
+end)
+
+-- ==================== UI RAYFIELD ====================
+local Window = Rayfield:CreateWindow({
+    Name = "Scarlet Silent Aim",
+    LoadingTitle = "Scarlet",
+    LoadingSubtitle = "Silent Aim + Ally Filter",
+    ConfigurationSaving = {
+        Enabled = true,
+        FolderName = "ScarletSilentAim",
+        FileName = "Config"
+    },
+    KeySystem = false
+})
+
+local AimTab = Window:CreateTab("Silent Aim", 4483362458)
+
+AimTab:CreateToggle({
+    Name = "Silent Aim Players",
+    CurrentValue = false,
+    Flag = "SilentPlayer",
+    Callback = function(v)
+        Config.SilentPlayer = v
+        SilentAimModule:SetPlayerSilentAim(v)
+    end
+})
+
+AimTab:CreateToggle({
+    Name = "Silent Aim NPCs",
+    CurrentValue = false,
+    Flag = "SilentNPC",
+    Callback = function(v)
+        Config.SilentNPC = v
+        SilentAimModule:SetNPCSilentAim(v)
+    end
+})
+
+AimTab:CreateToggle({
+    Name = "Only PVP Targets",
+    CurrentValue = true,
+    Flag = "OnlyPVP",
+    Callback = function(v)
+        Config.OnlyPVP = v
+    end
+})
+
+AimTab:CreateDropdown({
+    Name = "Aim Mode",
+    Options = {"360", "180", "FOV"},
+    CurrentOption = {"360"},
+    Flag = "AimMode",
+    Callback = function(v)
+        Config.AimMode = v
+        SilentAimModule:SetAimMode(v)
+    end
+})
+
+AimTab:CreateDropdown({
+    Name = "Priority",
+    Options = {"Nearest", "Low HP", "HighestHP", "Looking At Me", "Lock Player"},
+    CurrentOption = {"Nearest"},
+    Flag = "AimPriority",
+    Callback = function(v)
+        Config.AimPriority = v
+        SilentAimModule:SetTargetPriority(v)
+    end
+})
+
+AimTab:CreateDropdown({
+    Name = "FOV Mode",
+    Options = {"V1", "V2"},
+    CurrentOption = {"V1"},
+    Flag = "FOVMode",
+    Callback = function(v)
+        Config.FOVMode = v
+        SilentAimModule:SetFOVMode(v)
+    end
+})
+
+AimTab:CreateToggle({
+    Name = "Show FOV Circle",
+    CurrentValue = false,
+    Flag = "ShowFOV",
+    Callback = function(v)
+        Config.ShowFOV = v
+        SilentAimModule:SetShowFOVCircle(v)
+    end
+})
+
+AimTab:CreateSlider({
+    Name = "FOV Radius",
+    Range = {10, 2000},
+    Increment = 5,
+    CurrentValue = 150,
+    Flag = "FOVRadius",
+    Callback = function(v)
+        Config.FOVRadius = v
+        SilentAimModule:SetFOVRadius(v)
+    end
+})
+
+AimTab:CreateSlider({
+    Name = "Max Range",
+    Range = {50, 10000},
+    Increment = 50,
+    CurrentValue = 2000,
+    Flag = "AimMaxRange",
+    Callback = function(v)
+        Config.AimMaxRange = v
+        SilentAimModule:SetDistanceLimit(v)
+    end
+})
+
+-- ==================== SORU TAB ====================
+local SoruTab = Window:CreateTab("Soru", 4483362458)
+
+SoruTab:CreateToggle({
+    Name = "Soru Auto Aim",
+    CurrentValue = false,
+    Flag = "SoruAutoAim",
+    Callback = function(v)
+        Config.SoruAutoAim = v
+        SilentAimModule:SetSoruAutoAim(v)
+    end
+})
+
+SoruTab:CreateToggle({
+    Name = "Inf Soru (No Cooldown)",
+    CurrentValue = false,
+    Flag = "InfSoru",
+    Callback = function(v)
+        Config.InfSoru = v
+    end
+})
+
+SoruTab:CreateDropdown({
+    Name = "Soru Aim Mode",
+    Options = {"360", "180", "FOV"},
+    CurrentOption = {"360"},
+    Flag = "SoruAimMode",
+    Callback = function(v)
+        Config.SoruAimMode = v
+        SilentAimModule:SetSoruAimMode(v)
+    end
+})
+
+SoruTab:CreateDropdown({
+    Name = "Soru FOV Type",
+    Options = {"V1", "V2"},
+    CurrentOption = {"V1"},
+    Flag = "SoruFOVType",
+    Callback = function(v)
+        Config.SoruFOVType = v
+        SilentAimModule:SetSoruFOVType(v)
+    end
+})
+
+SoruTab:CreateSlider({
+    Name = "Soru FOV Radius",
+    Range = {10, 2000},
+    Increment = 5,
+    CurrentValue = 150,
+    Flag = "SoruFOVRadius",
+    Callback = function(v)
+        Config.SoruFOVRadius = v
+        SilentAimModule:SetSoruFOVRadius(v)
+    end
+})
+
+SoruTab:CreateSlider({
+    Name = "Soru Max Range",
+    Range = {50, 1000},
+    Increment = 10,
+    CurrentValue = 300,
+    Flag = "SoruRange",
+    Callback = function(v)
+        Config.SoruRange = v
+        SilentAimModule:SetSoruRange(v)
+    end
+})
+
+SoruTab:CreateToggle({
+    Name = "Show Soru FOV",
+    CurrentValue = false,
+    Flag = "SoruShowFOV",
+    Callback = function(v)
+        Config.SoruShowFOV = v
+        SilentAimModule:SetSoruShowFOVCircle(v)
+    end
+})
+
+-- ==================== BLACKLIST TAB ====================
+local BLTab = Window:CreateTab("Blacklist", 4483362458)
+
+local function createBLToggle(cat, key)
+    BLTab:CreateToggle({
+        Name = cat .. " → Blacklist " .. key,
+        CurrentValue = false,
+        Flag = "BL_" .. cat .. "_" .. key,
+        Callback = function(v)
+            Config["BL_" .. cat .. "_" .. key] = v
+            SilentAimModule:SetBlacklistKey(cat, key, v)
+        end
+    })
+end
+
+BLTab:CreateSection("Melees")
+for _, key in ipairs({"Z", "X", "C"}) do
+    createBLToggle("Melee", key)
+end
+
+BLTab:CreateSection("Fruits")
+for _, key in ipairs({"Z", "X", "C", "V", "F", "TAP"}) do
+    createBLToggle("Fruit", key)
+end
+
+BLTab:CreateSection("Swords")
+for _, key in ipairs({"Z", "X"}) do
+    createBLToggle("Sword", key)
+end
+
+BLTab:CreateSection("Guns")
+for _, key in ipairs({"Z", "X"}) do
+    createBLToggle("Gun", key)
+end
+
+Rayfield:Notify({
+    Title = "Scarlet Silent Aim",
+    Content = "Cargado correctamente",
+    Duration = 4
+})
+
+print("Scarlet Silent Aim loaded")
